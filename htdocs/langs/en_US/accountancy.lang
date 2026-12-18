@@ -348,6 +348,8 @@ ACCOUNTING_LETTERING_NBLETTERS_DESC=Some accounting software only accepts a two-
 OptionsAdvanced=Advanced options
 ACCOUNTING_FORCE_ENABLE_VAT_REVERSE_CHARGE=Activate the management of VAT reverse charge on supplier purchases
 ACCOUNTING_FORCE_ENABLE_VAT_REVERSE_CHARGE_DESC=When this option is enabled, you can define that a supplier or a given vendor invoice must be transferred into accountancy differently: A additional debit and a credit line will generated into the accounting on 2 given accounts from the chart of account defined into the "%s" setup page.
+ACCOUNTING_REVERSE_CHARGE_ALSO_NON_EEC=Also apply the VAT reverse charge to suppliers located outside the EEC
+ACCOUNTING_REVERSE_CHARGE_ALSO_NON_EEC_DESC=When this option is enabled, the VAT reverse charge is also applied to supplier invoices when the supplier is located outside the EEC. Two additional accounts, dedicated to purchases outside the EEC, can be defined in the "%s" setup page. They take precedence over the EEC reverse charge accounts.
 ## Export
 NotExportLettering=Do not export the lettering when generating the file
 NotifiedExportDate=Flag not yet exported lines as Exported <span class="warning">(to modify a line flagged as exported, you will need to delete the whole transaction and re-transfert it into accounting)</span>
