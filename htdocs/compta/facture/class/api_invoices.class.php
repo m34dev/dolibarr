@@ -1377,17 +1377,22 @@ class Invoices extends DolibarrApi
 	/**
 	 * Sets an invoice as paid
 	 *
+	 * Same conditions as the buttons "Classify paid" and "Classify paid partially" of the invoice card: the invoice must be
+	 * validated and fully paid, or partially paid (with at least one payment or credit note) and closed with a close code.
+	 *
 	 * @since	7.0.0	Initial implementation
 	 *
 	 * @param   int		$id            Order ID
-	 * @param   string	$close_code    Code filled if we classify to 'Paid completely' when payment is not complete (for escompte for example)
+	 * @param   string	$close_code    Close code, only to close an invoice partially paid: 'discount_vat', 'badcustomer', 'bankcharge', 'withholdingtax' (only if module tax is disabled) or 'other'. Leave empty if the invoice has no remain to pay.
 	 * @param   string	$close_note    Comment defined if we classify to 'Paid' when payment is not complete (for escompte for example)
 	 * @return	Object				   Object with cleaned properties
 	 *
 	 * @url POST    {id}/settopaid
 	 *
-	 * @throws RestException 304
+	 * @throws RestException 304 Invoice is already paid
+	 * @throws RestException 400 Invoice is not validated, still has an amount to pay without close code, or close code is not allowed
 	 * @throws RestException 401
+	 * @throws RestException 403
 	 * @throws RestException 404
 	 * @throws RestException 500 System error
 	 */
@@ -1405,9 +1410,63 @@ class Invoices extends DolibarrApi
 			throw new RestException(403, 'Access not allowed for login '.DolibarrApiAccess::$user->login);
 		}
 
+		// Same conditions as the buttons "Classify paid" and "Classify paid partially" of the invoice card
+		if ($this->invoice->paye == 1 || $this->invoice->status == Facture::STATUS_CLOSED) {
+			throw new RestException(304, 'Invoice is already paid');
+		}
+		if ($this->invoice->status != Facture::STATUS_VALIDATED) {
+			throw new RestException(400, 'Invoice must be validated to be classified as paid');
+		}
+
+		$totalpaid = $this->invoice->getSommePaiement();
+		$totalcreditnotes = $this->invoice->getSumCreditNotesUsed();
+		$totaldeposits = $this->invoice->getSumDepositsUsed();
+		$resteapayer = (float) price2num($this->invoice->total_ttc - $totalpaid - $totalcreditnotes - $totaldeposits, 'MT');
+		// Same fix of the remain to pay than the invoice card for invoices in another currency
+		if (isModEnabled('multicurrency') && $resteapayer == 0 && $this->invoice->multicurrency_code != getDolCurrency()) {
+			$multicurrency_resteapayer = (float) price2num($this->invoice->multicurrency_total_ttc - $this->invoice->getSommePaiement(1) - $this->invoice->getSumCreditNotesUsed(1) - $this->invoice->getSumDepositsUsed(1), 'MT');
+			if ($multicurrency_resteapayer != 0 && !empty($this->invoice->multicurrency_tx)) {
+				$resteapayer = (float) price2num($multicurrency_resteapayer / $this->invoice->multicurrency_tx, 'MT');
+			}
+		}
+		$canpaidevenifpartially = (getDolGlobalString('INVOICE_CAN_SET_PAID_EVEN_IF_PARTIALLY_PAID') && $this->invoice->total_ttc == $resteapayer);
+
+		$allowedclosecodes = array(Facture::CLOSECODE_DISCOUNTVAT, Facture::CLOSECODE_BADDEBT, Facture::CLOSECODE_BANKCHARGE, Facture::CLOSECODE_WITHHOLDINGTAX, Facture::CLOSECODE_OTHER);
+		if (isModEnabled('tax')) {
+			// With module tax, the invoice card also creates a VAT payment for this close code: not done by the API
+			$allowedclosecodes = array_values(array_diff($allowedclosecodes, array(Facture::CLOSECODE_WITHHOLDINGTAX)));
+		}
+
+		if (empty($close_code)) {
+			if ($this->invoice->type == Facture::TYPE_CREDIT_NOTE) {
+				$canbepaid = ($resteapayer >= 0);
+			} elseif ($this->invoice->type == Facture::TYPE_DEPOSIT) {
+				$canbepaid = ($this->invoice->total_ttc > 0 && $resteapayer == 0);
+			} else {
+				$canbepaid = ($resteapayer <= 0 || $canpaidevenifpartially);
+			}
+			if (!$canbepaid) {
+				throw new RestException(400, 'Invoice still has an amount to pay. Give a close_code ('.implode(', ', $allowedclosecodes).') to close it partially paid');
+			}
+		} else {
+			if ($close_code == Facture::CLOSECODE_WITHHOLDINGTAX && isModEnabled('tax')) {
+				throw new RestException(400, 'close_code withholdingtax is not supported by the API when module tax is enabled. Use the invoice card instead');
+			}
+			if (!in_array($close_code, $allowedclosecodes, true)) {
+				throw new RestException(400, 'Bad value for close_code. Allowed values are: '.implode(', ', $allowedclosecodes));
+			}
+			if ($resteapayer <= 0 || $canpaidevenifpartially) {
+				throw new RestException(400, 'A close_code can be given only for an invoice partially paid');
+			}
+			if ($totalpaid <= 0 && $totalcreditnotes <= 0) {
+				throw new RestException(400, 'Invoice has no payment nor credit note. It can be abandoned instead of classified as paid');
+			}
+		}
+		$close_note = sanitizeVal($close_note, 'restricthtml');
+
 		$result = $this->invoice->setPaid(DolibarrApiAccess::$user, $close_code, $close_note);
 		if ($result == 0) {
-			throw new RestException(304, 'Error nothing done. May be object is already validated');
+			throw new RestException(304, 'Error nothing done. Maybe object is already paid or not payable.');
 		}
 		if ($result < 0) {
 			throw new RestException(500, 'Error : '.$this->invoice->errorsToString());

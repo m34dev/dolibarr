@@ -322,6 +322,45 @@ class RestAPIInvoiceTest extends AbstractRestAPITest
 	}
 
 	/**
+	 * Add a payment to a validated customer invoice
+	 *
+	 * @param string	$test		Text to be added to output
+	 * @param int		$invoice_id	Id of the invoice
+	 * @param ?float	$amount		Amount of the payment, null to pay the remain to pay
+	 *
+	 * @return void
+	 */
+	private function addPayment($test, $invoice_id, $amount = null)
+	{
+		$ref = "TC".mt_rand(0, 99999999);	// ref is 12 chars max, ref and label must be unique
+		$data = array(
+			"ref" => $ref,
+			"label" => "RestAPIInvoiceTest ".$ref,
+			"type" => 1,
+			"currency_code" => "EUR",
+			"country_id" => 1,
+		);
+		$result = $this->getUrl('bankaccounts', "$test (create bank account)", 'POST', $data);
+		$account_id = (int) $result['content'];
+		$this->assertGreaterThan(0, $account_id, "$test Id of bank account is not > 0");
+
+		$data = array(
+			"datepaye" => dol_now(),
+			"paymentid" => 2,	// VIR
+			"closepaidinvoices" => "no",
+			"accountid" => $account_id,
+		);
+		if ($amount === null) {
+			$result = $this->getUrl('invoices/'.$invoice_id.'/payments', "$test (add payment)", 'POST', $data);
+		} else {
+			$data["arrayofamounts"] = array((string) $invoice_id => array("amount" => (string) $amount, "multicurrency_amount" => ""));
+			$result = $this->getUrl('invoices/paymentsdistributed', "$test (add payment)", 'POST', $data);
+		}
+		$payment_id = (int) $result['content'];
+		$this->assertGreaterThan(0, $payment_id, "$test Id of payment is not > 0");
+	}
+
+	/**
 	 * Reopening a draft invoice must be refused, it must not be validated without its definitive ref
 	 *
 	 * @return void
@@ -351,10 +390,78 @@ class RestAPIInvoiceTest extends AbstractRestAPITest
 		$invoice_id = $this->createInvoice($test, $this->createThirdparty($test));
 		$this->addLineAndValidate($test, $invoice_id);
 
-		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (set to paid)", 'POST', array("close_code" => "discount_vat"));
+		$this->addPayment($test, $invoice_id);
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (set to paid)", 'POST', array());
 
 		$result = $this->getUrl('invoices/'.$invoice_id.'/settounpaid', $test, 'POST', array());
 		$this->assertEquals(1, $result['content']['status'] ?? null, "$test Invoice must be validated again");
 		$this->assertEmpty($result['content']['paye'] ?? null, "$test Invoice must be unpaid");
+	}
+
+	/**
+	 * A draft invoice can't be classified as paid
+	 *
+	 * @return void
+	 */
+	public function testRestInvoiceSetToPaidDraftIsRefused()
+	{
+		$test = "Set to paid a draft invoice";
+
+		$invoice_id = $this->createInvoice($test, $this->createThirdparty($test));
+		$this->addLineAndValidate($test, $invoice_id, false);
+
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', $test, 'POST', array(), 400);
+
+		$result = $this->getUrl('invoices/'.$invoice_id, $test, 'GET');
+		$this->assertEquals(0, $result['content']['status'] ?? null, "$test Invoice must still be a draft");
+	}
+
+	/**
+	 * A fully paid invoice can be classified as paid, without close code
+	 *
+	 * @return void
+	 */
+	public function testRestInvoiceSetToPaidFullyPaid()
+	{
+		$test = "Set to paid a fully paid invoice";
+
+		$invoice_id = $this->createInvoice($test, $this->createThirdparty($test));
+		$this->addLineAndValidate($test, $invoice_id);
+		$this->addPayment($test, $invoice_id);
+
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (close code without remain to pay)", 'POST', array("close_code" => "other"), 400);
+
+		$result = $this->getUrl('invoices/'.$invoice_id.'/settopaid', $test, 'POST', array());
+		$this->assertEquals(2, $result['content']['status'] ?? null, "$test Invoice must be closed");
+	}
+
+	/**
+	 * An invoice with a remain to pay can be closed only with an allowed close code, once partially paid
+	 *
+	 * @return void
+	 */
+	public function testRestInvoiceSetToPaidPartiallyPaid()
+	{
+		$test = "Set to paid a partially paid invoice";
+
+		$invoice_id = $this->createInvoice($test, $this->createThirdparty($test));
+		$this->addLineAndValidate($test, $invoice_id);
+
+		// No payment yet: nothing can close it (abandon is another action)
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (no payment)", 'POST', array(), 400);
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (no payment, close code)", 'POST', array("close_code" => "other"), 400);
+
+		$this->addPayment($test, $invoice_id, 5);
+
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (no close code)", 'POST', array(), 400);
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (close code replaced)", 'POST', array("close_code" => "replaced"), 400);
+		$this->getUrl('invoices/'.$invoice_id.'/settopaid', "$test (close code abandon)", 'POST', array("close_code" => "abandon"), 400);
+
+		$result = $this->getUrl('invoices/'.$invoice_id, $test, 'GET');
+		$this->assertEquals(1, $result['content']['status'] ?? null, "$test Invoice must still be validated");
+
+		$result = $this->getUrl('invoices/'.$invoice_id.'/settopaid', $test, 'POST', array("close_code" => "discount_vat", "close_note" => "RestAPIInvoiceTest"));
+		$this->assertEquals(2, $result['content']['status'] ?? null, "$test Invoice must be closed");
+		$this->assertEquals("discount_vat", $result['content']['close_code'] ?? null, "$test Close code");
 	}
 }
